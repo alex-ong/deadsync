@@ -1,44 +1,31 @@
 //! Export the real Simply Love gameplay presentation without changing player settings.
 mod export_gameplay_viewer;
+#[path = "../export_support.rs"]
+mod export_support;
+pub use export_support::Size;
 
+use deadlib_assets::AssetManager;
 use deadlib_present::{
     actors::Actor,
     compose::{self, ComposeScratch, TextLayoutCache},
     space::{self, Metrics},
-    texture::{TextureContext, TextureMeta},
+    texture::TextureContext,
 };
-use deadlib_render::{Backend, BackendType, PresentModePolicy, RenderFrame, TextureHandle};
+use deadlib_render::{Backend, RenderFrame};
 use deadsync_gameplay::{
     GameplayInputPlayStyle, GameplayInputPlayerSide, GameplaySession, GameplayViewport,
 };
 use deadsync_profile as profile;
-use deadsync_song_lua::gameplay_presentation::{FramePresentationContext, SongFrameContent};
 use deadsync_theme_simply_love::{self as theme, screens::gameplay, views::GameplayInitView};
 use std::{
-    cell::RefCell,
     collections::BTreeSet,
-    error::Error,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
-type RenderAssets = deadlib_assets::AssetManager<deadlib_render::Texture>;
+use export_support::{CaptureTextures, PRESETS};
 
-type Result<T> = std::result::Result<T, Box<dyn Error>>;
-
-const PRESETS: &[(&str, u32, u32)] = &[
-    ("vga", 640, 480),
-    ("svga", 800, 600),
-    ("xga", 1024, 768),
-    ("5-4", 1280, 1024),
-    ("720p", 1280, 720),
-    ("square", 640, 640),
-    ("16-10", 1280, 800),
-    ("ultrawide", 1280, 540),
-    ("uwqhd", 1720, 720),
-    ("portrait-9-16", 540, 960),
-    ("portrait-10-16", 540, 960),
-];
+type Result<T> = export_support::Result<T>;
 const LAYOUTS: &[&str] = &["p1", "p2", "versus", "double"];
 const HELP: &str = "\
 Export Simply Love gameplay PNGs (requires a desktop and Vulkan-capable GPU).
@@ -51,38 +38,6 @@ cargo test -p deadsync-theme-simply-love --example export_gameplay -- [OPTIONS]
 
 Available presets: vga, svga, xga, 5-4, square, 16-10, 720p, ultrawide,
 uwqhd, portrait-9-16, portrait-10-16.";
-
-#[derive(Clone, Debug, PartialEq)]
-struct Size {
-    width: u32,
-    height: u32,
-    aspect: (u32, u32),
-}
-
-impl Size {
-    fn from_preset(width: u32, height: u32) -> Self {
-        let divisor = gcd(width, height);
-        Self {
-            width,
-            height,
-            aspect: (width / divisor, height / divisor),
-        }
-    }
-
-    fn name(&self) -> String {
-        format!(
-            "{}x{}-{}x{}",
-            self.width, self.height, self.aspect.0, self.aspect.1
-        )
-    }
-}
-
-fn gcd(mut a: u32, mut b: u32) -> u32 {
-    while b != 0 {
-        (a, b) = (b, a % b);
-    }
-    a
-}
 
 struct Options {
     sizes: Vec<Size>,
@@ -125,27 +80,6 @@ fn options(args: impl IntoIterator<Item = String>) -> Result<Option<Options>> {
     Ok(Some(Options { sizes, reverse }))
 }
 
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("Simply Love crate is under the workspace crates directory")
-        .to_path_buf()
-}
-
-struct Logger;
-impl deadlib_log::Log for Logger {
-    fn enabled(&self, level: deadlib_log::Level, _: &str) -> bool {
-        level <= deadlib_log::Level::Warn
-    }
-    fn log(&self, record: deadlib_log::Record<'_>) {
-        if self.enabled(record.level, record.target) {
-            eprintln!("{}: {}", record.level, record.args);
-        }
-    }
-    fn flush(&self) {}
-}
-
 fn main() -> Result<()> {
     #[cfg(target_os = "windows")]
     {
@@ -165,8 +99,7 @@ fn run() -> Result<()> {
     let Some(options) = options(std::env::args().skip(1))? else {
         return Ok(());
     };
-    deadlib_log::set_logger(&Logger).map_err(|e| e.to_string())?;
-    deadlib_log::set_max_level(deadlib_log::LevelFilter::Warn);
+    export_support::init_logger()?;
     let isolated = tempfile::tempdir()?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
     let dirs = deadsync_config::dirs::AppDirs {
@@ -175,27 +108,8 @@ fn run() -> Result<()> {
         exe_dir: root.to_path_buf(),
         portable: false,
     };
-    dirs.ensure_dirs_exist();
-    deadsync_assets::init_paths(dirs.asset_paths(None))?;
+    export_support::initialize_runtime(&dirs)?;
     theme::i18n::init_for_tests();
-    deadsync_config::runtime::init_paths(dirs.config_path(), dirs.judgment_palettes_path())?;
-    deadsync_profile::app_runtime::init_paths(
-        dirs.profiles_root(),
-        dirs.default_player_options_path(),
-        dirs.pad_config_path(),
-    )?;
-    deadsync_simfile::app_runtime::init_paths(
-        deadsync_simfile::app_runtime::ScanPaths {
-            song_cache: dirs.song_cache_dir(),
-            extra_songs: Vec::new(),
-            extra_courses: Vec::new(),
-            autogen_courses: dirs.courses_dir(),
-            song_movies: Vec::new(),
-            random_movies: Vec::new(),
-            bg_animations: Vec::new(),
-        },
-        |_| Ok(0.0),
-    )?;
     let (simfile, pack_directory, pack_name) = sample_song(isolated.path())?;
     let song = Arc::new(deadsync_simfile::app_runtime::parse_song_for_test(
         &simfile, 0.0,
@@ -213,18 +127,23 @@ fn run() -> Result<()> {
         banner_path: Some(pack_directory.join("banner.png")),
         songs: vec![song.clone()],
     }]);
-    let mut event_loop_builder = deadlib_window::event_loop::EventLoop::builder();
+    let mut event_loop_builder = winit::event_loop::EventLoop::builder();
     #[cfg(target_os = "windows")]
     {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
         event_loop_builder.with_any_thread(true);
     }
     let event_loop = event_loop_builder.build()?;
+    #[expect(
+        deprecated,
+        reason = "batch screenshots use a hidden window without an interactive loop"
+    )]
     let window = Arc::new(
         event_loop.create_window(
-            deadlib_window::window::Window::default_attributes()
+            winit::window::Window::default_attributes()
                 .with_title("Simply Love gameplay exporter")
                 .with_visible(false)
-                .with_inner_size(deadlib_window::dpi::PhysicalSize::new(640, 480)),
+                .with_inner_size(winit::dpi::PhysicalSize::new(640, 480)),
         )?,
     );
     export(&options, song, window)
@@ -233,20 +152,14 @@ fn run() -> Result<()> {
 fn export(
     options: &Options,
     song: Arc<deadsync_chart::SongData>,
-    window: Arc<deadlib_window::window::Window>,
+    window: Arc<winit::window::Window>,
 ) -> Result<()> {
-    let mut backend = deadlib_render::create_backend(
-        BackendType::preferred_vulkan(),
-        window,
-        Metrics::centered(640.0, 480.0).projection(),
-        false,
-        PresentModePolicy::Immediate,
-        false,
-        true,
-    )?;
-    let mut assets = RenderAssets::new();
-    deadsync_assets::load_initial_assets(&mut assets, &mut backend, theme::asset_manifest())?;
-    let output = workspace_root().join("target").join("gameplay-exports");
+    let mut backend = export_support::create_backend(window)?;
+    let mut assets = AssetManager::new();
+    export_support::load_initial_assets(&mut assets, &mut backend)?;
+    let output = export_support::workspace_root()
+        .join("target")
+        .join("gameplay-exports");
     std::fs::create_dir_all(&output)?;
     export_gameplay_viewer::write_index(&output, &options.sizes, options.reverse)?;
     for size in &options.sizes {
@@ -276,10 +189,7 @@ fn export(
                         center_single_notefield,
                     )?;
                     preload_noteskins(&state, &mut assets, &mut backend)?;
-                    let context = CaptureTextures {
-                        assets: &assets,
-                        keys: RefCell::default(),
-                    };
+                    let context = CaptureTextures::new(&assets);
                     drop(compose(
                         &mut state,
                         &assets,
@@ -287,14 +197,8 @@ fn export(
                         &context,
                         center_single_notefield,
                     ));
-                    let missing: Vec<_> = context
-                        .keys
-                        .into_inner()
-                        .into_iter()
-                        .filter(|key| !assets.has_uploaded_texture_key(key))
-                        .collect();
-                    for key in missing {
-                        load_texture(&mut assets, &mut backend, &key, false)?;
+                    for key in context.missing_keys() {
+                        export_support::load_texture(&mut assets, &mut backend, &key, false)?;
                     }
                     let frame = compose(
                         &mut state,
@@ -320,7 +224,7 @@ fn export(
                         if options.reverse { "-reverse" } else { "" }
                     );
                     let output = folder.join(&filename);
-                    deadlib_image_io::save_png(&output, &image)?;
+                    image.save(&output)?;
                     println!("{}", output.display());
                 }
             }
@@ -345,11 +249,11 @@ fn sample_song(directory: &Path) -> Result<(PathBuf, PathBuf, String)> {
     let pack_directory = directory.join(&pack_name);
     let song_directory = pack_directory.join("Layout Preview");
     std::fs::create_dir_all(&song_directory)?;
-    let banner = deadlib_image::RgbaImage::from_fn(512, 160, |x, y| {
-        deadlib_image::Rgba([40 + (x / 4) as u8, 40 + (y / 2) as u8, 150, 255])
+    let banner = image::RgbaImage::from_fn(512, 160, |x, y| {
+        image::Rgba([40 + (x / 4) as u8, 40 + (y / 2) as u8, 150, 255])
     });
-    deadlib_image_io::save_png(&song_directory.join("banner.png"), &banner)?;
-    deadlib_image_io::save_png(&pack_directory.join("banner.png"), &pack_banner())?;
+    banner.save(song_directory.join("banner.png"))?;
+    pack_banner().save(pack_directory.join("banner.png"))?;
     let mut sm = String::from(
         "#TITLE:Simply Love Layout Preview;#SUBTITLE:All HUD widgets;#ARTIST:DeadSync;\
         #BPMS:0=150;#OFFSET:0;#BANNER:banner.png;\n",
@@ -389,12 +293,12 @@ fn sample_song(directory: &Path) -> Result<(PathBuf, PathBuf, String)> {
     Ok((path, pack_directory, pack_name))
 }
 
-fn pack_banner() -> deadlib_image::RgbaImage {
-    deadlib_image::RgbaImage::from_fn(512, 160, |x, y| {
+fn pack_banner() -> image::RgbaImage {
+    image::RgbaImage::from_fn(512, 160, |x, y| {
         let diagonal = (x + 2 * y) % 144;
         let glow = (110_i32 - (x as i32 - 370).abs() / 2 - (y as i32 - 76).abs()).max(0) as u8;
         let stripe = if diagonal < 18 { 30 } else { 0 };
-        deadlib_image::Rgba([
+        image::Rgba([
             28_u8
                 .saturating_add((x / 3) as u8)
                 .saturating_add(glow / 2)
@@ -455,15 +359,8 @@ fn sample_state(
         _ => return Err(format!("invalid layout {layout}").into()),
     };
     let chart_index = usize::from(play_style == GameplayInputPlayStyle::Double);
-    let cfg = deadsync_config::runtime::get();
     let payload = Arc::new(
-        deadsync_simfile::app_runtime::load_gameplay_charts(
-            &song,
-            &[chart_index],
-            deadsync_simfile::runtime::RuntimeSongConfig::new(cfg.fastload, cfg.cachesongs, 0.0),
-            deadsync_config::runtime::group_is_never_cached,
-        )?
-        .remove(0),
+        deadsync_simfile::app_runtime::load_gameplay_charts(&song, &[chart_index], 0.0)?.remove(0),
     );
     let chart = Arc::new(song.charts[chart_index].clone());
     let joined = match layout {
@@ -501,7 +398,20 @@ fn sample_state(
     init.hud.player_side = theme_side;
     init.hud.p1.joined = joined[0];
     init.hud.p2.joined = joined[1];
-    init.scores.scorebox_visible = [true; 2];
+    let scorebox_profile = deadsync_score::GameplayScoreboxProfileSnapshot::new(
+        true,
+        true,
+        true,
+        true,
+        String::new(),
+        String::new(),
+        false,
+        "DeadSync".into(),
+        None,
+        None,
+        false,
+    );
+    init.scores.scorebox_profiles = [scorebox_profile.clone(), scorebox_profile];
     let scorebox_snapshot =
         deadsync_score::CachedPlayerLeaderboardData::ready(deadsync_score::PlayerLeaderboardData {
             panes: vec![deadsync_score::LeaderboardPane {
@@ -649,27 +559,9 @@ fn sample_state(
     Ok(state)
 }
 
-fn load_texture(
-    assets: &mut RenderAssets,
-    backend: &mut Backend,
-    key: &str,
-    model: bool,
-) -> Result<()> {
-    if assets.has_uploaded_texture_key(key) || assets.load_generated_texture(backend, key, None)? {
-        return Ok(());
-    }
-    assets
-        .load_texture(
-            backend,
-            &deadsync_assets::textures::texture_decode_job(key, model),
-        )
-        .map_err(|e| format!("cannot load capture texture '{key}': {e}"))?;
-    Ok(())
-}
-
 fn preload_noteskins(
     state: &gameplay::State,
-    assets: &mut RenderAssets,
+    assets: &mut AssetManager,
     backend: &mut Backend,
 ) -> Result<()> {
     let mut keys = BTreeSet::new();
@@ -692,52 +584,48 @@ fn preload_noteskins(
         });
     }
     for (key, model) in keys {
-        load_texture(assets, backend, &key, model)?;
+        export_support::load_texture(assets, backend, &key, model)?;
     }
     Ok(())
 }
 
-struct CaptureTextures<'a> {
-    assets: &'a RenderAssets,
-    keys: RefCell<BTreeSet<String>>,
-}
-impl TextureContext for CaptureTextures<'_> {
-    fn texture_registry_generation(&self) -> u64 {
-        self.assets.texture_context().revision()
-    }
-    fn texture_dims(&self, key: &str) -> Option<TextureMeta> {
-        self.assets.texture_context().texture_dims(key)
-    }
-    fn sprite_sheet_dims(&self, key: &str) -> (u32, u32) {
-        self.assets.texture_context().sprite_sheet_dims(key)
-    }
-    fn texture_handle(&self, key: &str) -> TextureHandle {
-        self.keys.borrow_mut().insert(key.to_owned());
-        self.assets.texture_context().texture_handle(key)
-    }
-}
-
 fn compose(
     state: &mut gameplay::State,
-    assets: &RenderAssets,
+    assets: &AssetManager,
     metrics: &Metrics,
     textures: &impl TextureContext,
     center_single_notefield: bool,
 ) -> RenderFrame {
     let mut actors: Vec<Actor> = Vec::new();
+    let mut song = state.song_scratch.take().expect("song scratch");
+    let mut hud = state.frame_scratch.take().expect("HUD scratch");
     let mut view = gameplay::ActorViewOverride::default();
     view.notefield.force_center_1player = center_single_notefield;
-    let segments = gameplay::compose_frame(
-        state,
+    let visual = Default::default();
+    let segments = deadsync_song_lua::playback::compose_frame(
         &mut actors,
-        FramePresentationContext {
-            assets,
-            view,
-            uptime_seconds: 32.05,
-            policy: Default::default(),
+        &state.gameplay,
+        &state.song_media,
+        &mut song,
+        assets,
+        deadsync_song_lua::playback::FrameOptions {
+            play_style: state.gameplay.setup.session.play_style,
+            player_side: state.gameplay.setup.session.player_side,
+            hide_song_bg: [false; 2],
+            notefield: view.notefield,
+            hide_gameplay_hud: false,
+            apply_attacks: true,
+            show_song_visuals: true,
         },
-        SongFrameContent::PLAYBACK,
+        gameplay::frame_layers(state, &mut hud, assets, view, visual),
+        |request, cameras, field, flat, hud, hud_flat| {
+            gameplay::draw_field(
+                state, assets, view, 32.05, visual, request, cameras, field, flat, hud, hud_flat,
+            )
+        },
     );
+    state.song_scratch = Some(song);
+    state.frame_scratch = Some(hud);
     compose::build_passes(
         segments.segments(state.song_frame(), &actors),
         state.render_targets(),

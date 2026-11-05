@@ -15,6 +15,18 @@ path = "examples/gameplay/export_gameplay.rs"
 harness = false
 test = false
 
+[[example]]
+name = "export_menus"
+path = "examples/menus/export_menus.rs"
+harness = false
+test = false
+
+[[example]]
+name = "export_screenshot"
+path = "examples/export_screenshot.rs"
+harness = false
+test = false
+
 [dependencies]
 deadlib-hash = { path = "../deadlib-hash", features = ["std"] }
 deadsync-song-lua = { path = "../deadsync-song-lua" }
