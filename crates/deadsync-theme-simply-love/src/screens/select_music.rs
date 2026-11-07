@@ -24,12 +24,12 @@ use crate::color;
 use crate::rgba_const;
 use crate::screens::components::{
     select_music::{
-        layout::{SongDetailsLayout, SongSelectLayout}, lobby_overlay, music_wheel, screen_bars,
-        select_music_menu, select_pane, step_artist_bar,
+        layout::{SongDetailsLayout, SongSelectLayout},
+        lobby_overlay, music_wheel, screen_bars, select_music_menu, select_pane, step_artist_bar,
     },
     shared::{
         banner as shared_banner, gs_scorebox, heart_rate, lobby_hud, mode_pads, profile_boxes,
-        test_input, timers, transitions, visual_style_bg,
+        selection_flash, test_input, timers, transitions, visual_style_bg,
     },
 };
 use crate::screens::pad_config;
@@ -157,6 +157,9 @@ const STEP_ARTIST_CYCLE_SECONDS: f32 = 2.0;
 const SL_BG_FLASH_SLEEP_SECONDS: f32 = 0.6;
 const SL_BG_FLASH_FADE_SECONDS: f32 = 0.5;
 const SL_BG_FLASH_TOTAL_SECONDS: f32 = SL_BG_FLASH_SLEEP_SECONDS + SL_BG_FLASH_FADE_SECONDS;
+
+// ITGmania metric: ScreenSelectMusic ShowOptionsMessageSeconds (fallback: 1.5).
+const SHOW_OPTIONS_MESSAGE_SECONDS: f32 = 1.5;
 
 // Simply Love BGAnimations/ScreenSelectMusic overlay/MusicWheelAnimation.lua
 const SL_WHEEL_CASCADE_NUM_VISIBLE_ITEMS: usize = 15;
@@ -1645,10 +1648,7 @@ impl InfoBoxActorCache {
     }
 }
 
-fn build_info_box_children(
-    key: &InfoBoxActorKey,
-    layout: SongDetailsLayout,
-) -> Vec<Actor> {
+fn build_info_box_children(key: &InfoBoxActorKey, layout: SongDetailsLayout) -> Vec<Actor> {
     let bounds = layout.widget.bounds;
     let artist_label = layout.artist_label.bounds;
     let artist_value = layout.artist_value.bounds;
@@ -7714,7 +7714,8 @@ const fn steps_index_for_side(
 ) -> usize {
     match (play_style, side) {
         (
-            profile_data::PlayStyle::Versus | profile_data::PlayStyle::PumpVersus
+            profile_data::PlayStyle::Versus
+            | profile_data::PlayStyle::PumpVersus
             | profile_data::PlayStyle::Couple
             | profile_data::PlayStyle::PumpCouple
             | profile_data::PlayStyle::Routine
@@ -7734,7 +7735,8 @@ const fn set_steps_index_for_side(
     if matches!(
         (play_style, side),
         (
-            profile_data::PlayStyle::Versus | profile_data::PlayStyle::PumpVersus
+            profile_data::PlayStyle::Versus
+                | profile_data::PlayStyle::PumpVersus
                 | profile_data::PlayStyle::Couple
                 | profile_data::PlayStyle::PumpCouple
                 | profile_data::PlayStyle::Routine
@@ -7992,7 +7994,8 @@ fn hide_sync_overlay(state: &mut State) {
 const fn selected_steps_index_for_sync(state: &State) -> usize {
     match (state.session.play_style, state.session.player_side) {
         (
-            profile_data::PlayStyle::Versus | profile_data::PlayStyle::PumpVersus
+            profile_data::PlayStyle::Versus
+            | profile_data::PlayStyle::PumpVersus
             | profile_data::PlayStyle::Couple
             | profile_data::PlayStyle::PumpCouple
             | profile_data::PlayStyle::Routine
@@ -8003,6 +8006,93 @@ const fn selected_steps_index_for_sync(state: &State) -> usize {
     }
 }
 
+#[inline(always)]
+const fn preferred_steps_index_for_sync(state: &State) -> usize {
+    match (state.session.play_style, state.session.player_side) {
+        (
+            profile_data::PlayStyle::Versus
+            | profile_data::PlayStyle::PumpVersus
+            | profile_data::PlayStyle::Couple
+            | profile_data::PlayStyle::PumpCouple
+            | profile_data::PlayStyle::Routine
+            | profile_data::PlayStyle::PumpRoutine,
+            profile_data::PlayerSide::P2,
+        ) => state.p2_preferred_difficulty_index,
+        _ => state.preferred_difficulty_index,
+    }
+}
+
+#[inline(always)]
+const fn set_selected_steps_index_for_sync(state: &mut State, steps_index: usize) {
+    match (state.session.play_style, state.session.player_side) {
+        (
+            profile_data::PlayStyle::Versus
+            | profile_data::PlayStyle::PumpVersus
+            | profile_data::PlayStyle::Couple
+            | profile_data::PlayStyle::PumpCouple
+            | profile_data::PlayStyle::Routine
+            | profile_data::PlayStyle::PumpRoutine,
+            profile_data::PlayerSide::P2,
+        ) => {
+            state.p2_selected_steps_index = steps_index;
+            if steps_index < STANDARD_DIFFICULTY_COUNT {
+                state.p2_preferred_difficulty_index = steps_index;
+            }
+        }
+        _ => {
+            state.selected_steps_index = steps_index;
+            if steps_index < STANDARD_DIFFICULTY_COUNT {
+                state.preferred_difficulty_index = steps_index;
+            }
+        }
+    }
+}
+
+fn pack_and_song_name_from_lobby_path(song_path: &str) -> Option<(String, String)> {
+    deadsync_simfile::playlist::pack_and_song_name_from_path(song_path)
+}
+
+fn find_song_by_lobby_path(state: &State, song_path: &str) -> Option<Arc<SongData>> {
+    let needle = normalize_lobby_song_path(song_path);
+    let needle_leaf = needle.rsplit('/').next().unwrap_or(needle.as_str());
+    let needle_pack_and_song = pack_and_song_name_from_lobby_path(song_path);
+    if let Some(song) = state.group_entries.iter().find_map(|entry| match entry {
+        MusicWheelEntry::Song(song) => lobby_song_path(song.as_ref(), &state.song_scan_roots)
+            .filter(|path| path.eq_ignore_ascii_case(needle.as_str()))
+            .map(|_| song.clone()),
+        _ => None,
+    }) {
+        return Some(song);
+    }
+
+    let mut leaf_match = None;
+    for pack in &state.song_packs {
+        for song in &pack.songs {
+            let Some(path) = lobby_song_path(song.as_ref(), &state.song_scan_roots) else {
+                continue;
+            };
+            if path.eq_ignore_ascii_case(needle.as_str()) {
+                return Some(song.clone());
+            }
+            if let Some((needle_pack, needle_song)) = needle_pack_and_song.as_ref()
+                && let Some((pack_dir, song_dir)) = song_pack_and_dir_name(song.as_ref())
+                && pack_dir.eq_ignore_ascii_case(needle_pack.as_str())
+                && song_dir.eq_ignore_ascii_case(needle_song.as_str())
+            {
+                return Some(song.clone());
+            }
+            if leaf_match.is_none()
+                && path
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|leaf| leaf.eq_ignore_ascii_case(needle_leaf))
+            {
+                leaf_match = Some(song.clone());
+            }
+        }
+    }
+    leaf_match
+}
 fn debug_screen_name(screen_name: &str) -> String {
     let screen_name = screen_name.trim();
     if screen_name.is_empty() || screen_name.eq_ignore_ascii_case("NoScreen") {
@@ -12542,22 +12632,6 @@ fn step_artist_expanded_text(chart: &ChartData) -> (Arc<str>, usize) {
     (cached_str_ref(&text), count)
 }
 
-fn push_sl_select_music_bg_flash(actors: &mut Vec<Actor>, selection_animation_timer: f32) {
-    if selection_animation_timer > SL_BG_FLASH_TOTAL_SECONDS {
-        return;
-    }
-    actors.push(act!(quad:
-        align(0.0, 0.0):
-        xy(0.0, 0.0):
-        zoomto(screen_width(), screen_height()):
-        diffuse(1.0, 1.0, 1.0, 1.0):
-        z(-98):
-        sleep(SL_BG_FLASH_SLEEP_SECONDS):
-        linear(SL_BG_FLASH_FADE_SECONDS): alpha(0.0):
-        linear(0.0): visible(false)
-    ));
-}
-
 fn push_sl_select_music_wheel_cascade_mask(
     actors: &mut Vec<Actor>,
     selection_animation_timer: f32,
@@ -13206,11 +13280,8 @@ pub fn push_actors(
     stage_number: usize,
     visual_policy: crate::views::SimplyLoveVisualPolicyView,
 ) {
-    let song_select_layout = SongSelectLayout::new(
-        screen_width(),
-        screen_height(),
-        UILayoutType::current(),
-    );
+    let song_select_layout =
+        SongSelectLayout::new(screen_width(), screen_height(), UILayoutType::current());
     let left_panel_scale = song_select_layout.zoom;
     actors.reserve(256);
     state.labels.borrow_mut().sync();
@@ -13240,7 +13311,7 @@ pub fn push_actors(
             visual_policy: visual_policy.music_selection_background(),
         },
     );
-    push_sl_select_music_bg_flash(actors, state.selection_animation_timer);
+    selection_flash::push(actors, state.selection_animation_timer);
 
     let players = std::array::from_fn(|idx| screen_bars::Player {
         joined: state.session.joined[idx],
@@ -13438,10 +13509,13 @@ pub fn push_actors(
         }
     };
 
-    let info_box_children = state
-        .info_box_actor_cache
-        .borrow_mut()
-        .resolve(song_details_layout, &labels, artist, bpm, len_text);
+    let info_box_children = state.info_box_actor_cache.borrow_mut().resolve(
+        song_details_layout,
+        &labels,
+        artist,
+        bpm,
+        len_text,
+    );
     actors.extend(info_box_children.iter().cloned());
 
     // Chart Stats & Graph
@@ -14294,8 +14368,7 @@ pub fn push_actors(
         .online_active;
         let both_online_versus = is_versus && p1_online && p2_online;
         let force_step_pane = presentation.scorebox_in_step_pane;
-        let use_pane_scorebox =
-            both_online_versus || force_step_pane || (is_versus && !is_wide());
+        let use_pane_scorebox = both_online_versus || force_step_pane || (is_versus && !is_wide());
         let mut push_scorebox = |side: profile_data::PlayerSide,
                                  center_x: f32,
                                  center_y: f32,
@@ -15210,7 +15283,12 @@ mod tests {
 
         // Per-item and discrete sounds are generated at the selection event.
         assert!(!super::wheel_change_sound_due(&mut elapsed, true, 10, 0.05));
-        assert!(!super::wheel_change_sound_due(&mut elapsed, false, 30, 0.01));
+        assert!(!super::wheel_change_sound_due(
+            &mut elapsed,
+            false,
+            30,
+            0.01
+        ));
     }
 
     #[test]
@@ -15223,7 +15301,11 @@ mod tests {
         super::music_wheel_change(&mut state, 1, super::WheelChangeSound::Immediate);
         super::music_wheel_change(&mut state, -1, super::WheelChangeSound::Immediate);
         assert_eq!(state.selected_index, 1);
-        assert_eq!(state.pending_audio.len(), 2, "both taps must click before update");
+        assert_eq!(
+            state.pending_audio.len(),
+            2,
+            "both taps must click before update"
+        );
         assert!(state.wheel_change_sound_handled);
 
         // A one-entry wheel still registers a directional click.
@@ -15751,12 +15833,12 @@ mod tests {
         deadlib_present::runtime::clear_all();
         let mut actors = Vec::new();
 
-        super::push_sl_select_music_bg_flash(&mut actors, 0.0);
+        super::selection_flash::push(&mut actors, 0.0);
         super::push_sl_select_music_wheel_cascade_mask(&mut actors, 0.0);
         assert_eq!(actors.len(), 27);
 
         actors.clear();
-        super::push_sl_select_music_bg_flash(&mut actors, super::SL_WHEEL_CASCADE_TOTAL_SECONDS);
+        super::selection_flash::push(&mut actors, super::SL_WHEEL_CASCADE_TOTAL_SECONDS);
         super::push_sl_select_music_wheel_cascade_mask(
             &mut actors,
             super::SL_WHEEL_CASCADE_TOTAL_SECONDS,
@@ -15764,7 +15846,7 @@ mod tests {
         assert_eq!(actors.len(), 27);
 
         actors.clear();
-        super::push_sl_select_music_bg_flash(
+        super::selection_flash::push(
             &mut actors,
             super::SL_WHEEL_CASCADE_TOTAL_SECONDS + 0.001,
         );
@@ -15775,18 +15857,21 @@ mod tests {
         assert_eq!(actors.len(), 1);
 
         actors.clear();
-        super::push_sl_select_music_bg_flash(&mut actors, super::SL_BG_FLASH_TOTAL_SECONDS);
+        super::selection_flash::push(&mut actors, super::selection_flash::TOTAL_SECONDS);
         super::push_sl_select_music_wheel_cascade_mask(
             &mut actors,
-            super::SL_BG_FLASH_TOTAL_SECONDS,
+            super::selection_flash::TOTAL_SECONDS,
         );
         assert_eq!(actors.len(), 1);
 
         actors.clear();
-        super::push_sl_select_music_bg_flash(&mut actors, super::SL_BG_FLASH_TOTAL_SECONDS + 0.001);
+        super::selection_flash::push(
+            &mut actors,
+            super::selection_flash::TOTAL_SECONDS + 0.001,
+        );
         super::push_sl_select_music_wheel_cascade_mask(
             &mut actors,
-            super::SL_BG_FLASH_TOTAL_SECONDS + 0.001,
+            super::selection_flash::TOTAL_SECONDS + 0.001,
         );
         assert!(actors.is_empty());
         deadlib_present::runtime::clear_all();
@@ -15862,12 +15947,9 @@ mod tests {
     fn info_box_cache_preserves_children_and_refreshes_changed_content() {
         let mut cache = super::InfoBoxActorCache::default();
         let labels = super::SelectMusicLabels::load();
-        let layout = super::SongSelectLayout::new(
-            853.0,
-            480.0,
-            crate::ui_layout::UILayoutType::Wide,
-        )
-        .song_details;
+        let layout =
+            super::SongSelectLayout::new(853.0, 480.0, crate::ui_layout::UILayoutType::Wide)
+                .song_details;
         let first = cache.resolve(
             layout,
             &labels,
@@ -15902,12 +15984,9 @@ mod tests {
         );
         assert!(!Arc::ptr_eq(&first, &changed));
 
-        let square_layout = super::SongSelectLayout::new(
-            480.0,
-            480.0,
-            crate::ui_layout::UILayoutType::Squareish,
-        )
-        .song_details;
+        let square_layout =
+            super::SongSelectLayout::new(480.0, 480.0, crate::ui_layout::UILayoutType::Squareish)
+                .song_details;
         let resized = cache.resolve(
             square_layout,
             &labels,
@@ -15922,7 +16001,9 @@ mod tests {
                 panic!("Song Details layout should produce text actors");
             };
             assert!((widget_bounds.x..=widget_bounds.right()).contains(&offset[0]));
-            assert!((widget_bounds.y..=widget_bounds.y + widget_bounds.height).contains(&offset[1]));
+            assert!(
+                (widget_bounds.y..=widget_bounds.y + widget_bounds.height).contains(&offset[1])
+            );
         }
     }
 
