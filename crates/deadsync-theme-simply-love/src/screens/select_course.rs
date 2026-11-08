@@ -10,7 +10,7 @@ use crate::screens::Screen;
 use crate::screens::components::{
     select_course::{
         course_summary,
-        layout::{self, CourseSelectLayout, CourseStatsLayout},
+        layout::{self, CourseSelectLayout},
         rating_list,
     },
     select_music::{music_wheel, screen_bars, select_pane, step_artist_bar},
@@ -2095,44 +2095,31 @@ pub fn push_actors(
         holds: stats_text.holds,
         rolls: stats_text.rolls,
     };
-    match course_layout.stats_layout {
-        CourseStatsLayout::Compact => push_compact_course_stats(
-            actors,
-            select_pane::layout(pane_cx),
-            course_layout.scale,
-            visual_policy.machine_font,
-            pane_sel_col,
-            stats_values,
-            meter_text,
-            &state.score_text,
+    select_pane::push_base(
+        actors,
+        select_pane::StatsPaneParams {
+            machine_font: visual_policy.machine_font,
+            pane_cx,
+            accent_color: pane_sel_col,
+            values: stats_values,
+            meter: Some(meter_text),
+        },
+    );
+    let pane_layout = select_pane::layout(pane_cx);
+    for (row, (name, score)) in [
+        (
+            Arc::clone(&state.score_text.machine_name),
+            Arc::clone(&state.score_text.machine_score),
         ),
-        CourseStatsLayout::Standard => {
-            select_pane::push_base(
-                actors,
-                select_pane::StatsPaneParams {
-                    machine_font: visual_policy.machine_font,
-                    pane_cx,
-                    accent_color: pane_sel_col,
-                    values: stats_values,
-                    meter: Some(meter_text),
-                },
-            );
-            let pane_layout = select_pane::layout(pane_cx);
-            let lines = [
-                (
-                    Arc::clone(&state.score_text.machine_name),
-                    Arc::clone(&state.score_text.machine_score),
-                ),
-                (
-                    Arc::clone(&state.score_text.player_name),
-                    Arc::clone(&state.score_text.player_score),
-                ),
-            ];
-            for (i, (name, pct)) in lines.into_iter().enumerate() {
-                actors.push(act!(text: font("miso"): settext(name): align(0.5, 0.5): xy(50.0f32.mul_add(-pane_layout.text_zoom, pane_cx + pane_layout.cols[2]), pane_layout.top() + pane_layout.rows[i]): maxwidth(30.0): zoom(pane_layout.text_zoom): z(121): diffuse(0.0, 0.0, 0.0, 1.0)));
-                actors.push(act!(text: font("miso"): settext(pct): align(1.0, 0.5): xy(25.0f32.mul_add(pane_layout.text_zoom, pane_cx + pane_layout.cols[2]), pane_layout.top() + pane_layout.rows[i]): zoom(pane_layout.text_zoom): z(121): diffuse(0.0, 0.0, 0.0, 1.0)));
-            }
-        }
+        (
+            Arc::clone(&state.score_text.player_name),
+            Arc::clone(&state.score_text.player_score),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        select_pane::push_score_line(actors, pane_layout, row, name, score);
     }
 
     course_summary::push(
@@ -2213,6 +2200,7 @@ pub fn push_actors(
             expanded_line_count: 0,
             accent_color: step_artist_col,
             z_base: 122,
+            background_width: 175.0,
             label_text: step_idx_text.into(),
             label_max_width: 22.0 * scale,
             artist_text: step_artist_text.into(),

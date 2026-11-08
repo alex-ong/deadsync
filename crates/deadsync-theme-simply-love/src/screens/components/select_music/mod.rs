@@ -1,5 +1,5 @@
-pub mod lobby_overlay;
 pub(crate) mod layout;
+pub mod lobby_overlay;
 pub mod music_wheel;
 pub mod request_chip;
 pub mod screen_bars;
