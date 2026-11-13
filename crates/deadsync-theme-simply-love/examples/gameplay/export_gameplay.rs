@@ -446,7 +446,6 @@ fn sample_state(
         true,
         true,
         true,
-        true,
         String::new(),
         String::new(),
         false,
