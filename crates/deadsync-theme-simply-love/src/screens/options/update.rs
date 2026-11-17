@@ -226,7 +226,7 @@ pub fn open_graphics_submenu(state: &mut State) {
     }
 }
 
-fn open_submenu_now(state: &mut State, kind: SubmenuKind) {
+pub(super) fn open_submenu_now(state: &mut State, kind: SubmenuKind) {
     state.view = OptionsView::Submenu(kind);
     state.pending_submenu_kind = None;
     state.pending_submenu_parent_kind = None;
