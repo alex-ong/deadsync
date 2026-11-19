@@ -314,12 +314,7 @@ pub(super) fn apply_submenu_choice_delta(
 
     submenu_choice_indices_mut(state, kind)[row_index] = new_index;
     submenu_cursor_indices_mut(state, kind)[row_index] = new_index;
-    let inline_x = borrow_submenu_row_layout(state, asset_manager, kind, row_index)
-        .filter(|layout| layout.inline_row)
-        .and_then(|layout| layout.centers.get(new_index).copied());
-    if let Some(x) = inline_x {
-        state.sub_inline_x = x;
-    }
+    sync_submenu_inline_x_from_row(state, asset_manager, kind, state.sub_selected);
     let preview = requestline_sound_preview(state, kind, rows[row_index].id, new_index);
     queue_sfx(state, preview.unwrap_or("assets/sounds/change_value.ogg"));
 
