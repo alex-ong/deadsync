@@ -154,7 +154,11 @@ fn chart_panel_is_centered_between_artist_header_and_stats_pane() {
                 deadsync_profile::PlayerSide::P2,
             ] {
                 let mut presentation = SelectMusicPresentationPolicyView::default();
-                presentation.step_artist_expanded = expanded;
+                presentation.step_artist_box_mode = if expanded {
+                    deadsync_config::theme::SelectMusicStepArtistBoxMode::Expanded
+                } else {
+                    deadsync_config::theme::SelectMusicStepArtistBoxMode::Default
+                };
                 let session = SelectMusicSessionView {
                     player_side,
                     ..SelectMusicSessionView::default()
@@ -208,8 +212,14 @@ fn artist_peak_line_reserves_peak_width_and_aligns_both_elements() {
             (StepArtistBarLayoutType::Expanded, 45.0),
         ] {
             let mut presentation = SelectMusicPresentationPolicyView::default();
-            presentation.step_artist_expanded =
-                matches!(vertical_layout, StepArtistBarLayoutType::Expanded);
+            presentation.step_artist_box_mode = if matches!(
+                vertical_layout,
+                StepArtistBarLayoutType::Expanded
+            ) {
+                deadsync_config::theme::SelectMusicStepArtistBoxMode::Expanded
+            } else {
+                deadsync_config::theme::SelectMusicStepArtistBoxMode::Default
+            };
             let layout = SongSelectLayout::new_with_context(
                 screen_width,
                 screen_height,
@@ -327,7 +337,8 @@ fn artist_peak_line_reserves_peak_width_and_aligns_both_elements() {
 #[test]
 fn expanded_p2_density_graph_respects_the_gap_after_the_tech_panel() {
     let mut presentation = SelectMusicPresentationPolicyView::default();
-    presentation.step_artist_expanded = true;
+    presentation.step_artist_box_mode =
+        deadsync_config::theme::SelectMusicStepArtistBoxMode::Expanded;
     let session = SelectMusicSessionView {
         player_side: deadsync_profile::PlayerSide::P2,
         ..SelectMusicSessionView::default()

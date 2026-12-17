@@ -53,7 +53,10 @@ impl ChartPanelLayout {
         presentation: SelectMusicPresentationPolicyView,
         session: SelectMusicSessionView,
     ) -> bool {
-        presentation.step_artist_expanded && !session.play_style.is_versus()
+        matches!(
+            presentation.step_artist_box_mode,
+            deadsync_config::theme::SelectMusicStepArtistBoxMode::Expanded
+        ) && !session.play_style.is_versus()
     }
 
     pub(crate) fn centered_between(mut self, top: f32, bottom: f32) -> Self {

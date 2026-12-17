@@ -6,7 +6,7 @@ use deadlib_render::{
 };
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, VecDeque},
+    collections::BTreeSet,
     error::Error,
     path::{Path, PathBuf},
     sync::Arc,
@@ -14,6 +14,7 @@ use std::{
 };
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
+pub type CaptureAssets = AssetManager<Texture>;
 
 pub const PRESETS: &[(&str, u32, u32)] = &[
     ("vga", 640, 480),
@@ -36,10 +37,11 @@ pub struct Size {
     pub aspect: (u32, u32),
 }
 
-#[derive(Default)]
 pub struct CaptureBatch {
-    pending: VecDeque<PathBuf>,
+    expected_dimensions: (u32, u32),
     render_elapsed: Duration,
+    readback_elapsed: Duration,
+    png_write_elapsed: Duration,
 }
 
 pub struct CaptureTimings {
@@ -121,6 +123,15 @@ impl ScreenshotTimer {
 }
 
 impl CaptureBatch {
+    pub fn new(size: &Size) -> Self {
+        Self {
+            expected_dimensions: (size.width, size.height),
+            render_elapsed: Duration::ZERO,
+            readback_elapsed: Duration::ZERO,
+            png_write_elapsed: Duration::ZERO,
+        }
+    }
+
     pub fn draw(
         &mut self,
         backend: &mut Backend,
@@ -132,35 +143,31 @@ impl CaptureBatch {
         let started = Instant::now();
         let stats = backend.draw(frame, textures, false)?;
         self.render_elapsed += started.elapsed();
-        self.pending.push_back(path);
+        let started = Instant::now();
+        let image = backend.capture_frame()?;
+        self.readback_elapsed += started.elapsed();
+        if image.dimensions() != self.expected_dimensions {
+            return Err(format!(
+                "capture returned {:?}, expected {}x{}",
+                image.dimensions(),
+                self.expected_dimensions.0,
+                self.expected_dimensions.1
+            )
+            .into());
+        }
+        let started = Instant::now();
+        deadlib_image_io::save_png(&path, &image)?;
+        self.png_write_elapsed += started.elapsed();
+        println!("{}", path.display());
         Ok(stats)
     }
 
-    pub fn finish(mut self, backend: &mut Backend, size: &Size) -> Result<CaptureTimings> {
-        let mut timings = CaptureTimings {
+    pub fn finish(self) -> CaptureTimings {
+        CaptureTimings {
             render: self.render_elapsed,
-            readback: Duration::ZERO,
-            png_write: Duration::ZERO,
-        };
-        while let Some(path) = self.pending.pop_front() {
-            let started = Instant::now();
-            let image = backend.capture_frame()?;
-            timings.readback += started.elapsed();
-            if image.dimensions() != (size.width, size.height) {
-                return Err(format!(
-                    "capture returned {:?}, expected {}x{}",
-                    image.dimensions(),
-                    size.width,
-                    size.height
-                )
-                .into());
-            }
-            let started = Instant::now();
-            image.save(&path)?;
-            timings.png_write += started.elapsed();
-            println!("{}", path.display());
+            readback: self.readback_elapsed,
+            png_write: self.png_write_elapsed,
         }
-        Ok(timings)
     }
 }
 
@@ -190,12 +197,12 @@ fn gcd(mut a: u32, mut b: u32) -> u32 {
 }
 
 pub struct CaptureTextures<'a> {
-    assets: &'a AssetManager,
+    assets: &'a CaptureAssets,
     keys: RefCell<BTreeSet<String>>,
 }
 
 impl<'a> CaptureTextures<'a> {
-    pub fn new(assets: &'a AssetManager) -> Self {
+    pub fn new(assets: &'a CaptureAssets) -> Self {
         Self {
             assets,
             keys: RefCell::default(),
@@ -230,25 +237,27 @@ impl TextureContext for CaptureTextures<'_> {
     }
 }
 
-pub struct Logger;
+struct Logger;
 
-impl log::Log for Logger {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.level() <= log::Level::Warn
+impl deadlib_log::Log for Logger {
+    fn enabled(&self, level: deadlib_log::Level, _target: &str) -> bool {
+        level <= deadlib_log::Level::Warn
     }
 
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            eprintln!("{}: {}", record.level(), record.args());
+    fn log(&self, record: deadlib_log::Record<'_>) {
+        if self.enabled(record.level, record.target) {
+            eprintln!("{:?}: {}", record.level, record.args);
         }
     }
 
     fn flush(&self) {}
 }
 
+static LOGGER: Logger = Logger;
+
 pub fn init_logger() -> Result<()> {
-    log::set_logger(&Logger).map_err(|error| error.to_string())?;
-    log::set_max_level(log::LevelFilter::Warn);
+    deadlib_log::set_logger(&LOGGER).map_err(|error| error.to_string())?;
+    deadlib_log::set_max_level(deadlib_log::LevelFilter::Warn);
     Ok(())
 }
 
@@ -261,15 +270,18 @@ pub fn initialize_runtime(dirs: &deadsync_config::dirs::AppDirs) -> Result<()> {
         dirs.default_player_options_path(),
         dirs.pad_config_path(),
     )?;
-    deadsync_simfile::app_runtime::init_paths(deadsync_simfile::app_runtime::ScanPaths {
-        song_cache: dirs.song_cache_dir(),
-        extra_songs: Vec::new(),
-        extra_courses: Vec::new(),
-        autogen_courses: dirs.courses_dir(),
-        song_movies: Vec::new(),
-        random_movies: Vec::new(),
-        bg_animations: Vec::new(),
-    })?;
+    deadsync_simfile::app_runtime::init_paths(
+        deadsync_simfile::app_runtime::ScanPaths {
+            song_cache: dirs.song_cache_dir(),
+            extra_songs: Vec::new(),
+            extra_courses: Vec::new(),
+            autogen_courses: dirs.courses_dir(),
+            song_movies: Vec::new(),
+            random_movies: Vec::new(),
+            bg_animations: Vec::new(),
+        },
+        |_| Ok(0.0),
+    )?;
     Ok(())
 }
 
@@ -281,9 +293,9 @@ pub fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-pub fn create_backend(window: Arc<winit::window::Window>) -> Result<Backend> {
+pub fn create_backend(window: Arc<deadlib_window::window::Window>) -> Result<Backend> {
     Ok(deadlib_render::create_backend(
-        BackendType::VulkanWgpu,
+        BackendType::Vulkan,
         window,
         Metrics::centered(640.0, 480.0).projection(),
         false,
@@ -294,7 +306,7 @@ pub fn create_backend(window: Arc<winit::window::Window>) -> Result<Backend> {
 }
 
 pub fn load_texture(
-    assets: &mut AssetManager,
+    assets: &mut CaptureAssets,
     backend: &mut Backend,
     key: &str,
     model: bool,
@@ -310,7 +322,7 @@ pub fn load_texture(
         .map_err(|error| format!("cannot load capture texture '{key}': {error}").into())
 }
 
-pub fn load_initial_assets(assets: &mut AssetManager, backend: &mut Backend) -> Result<()> {
+pub fn load_initial_assets(assets: &mut CaptureAssets, backend: &mut Backend) -> Result<()> {
     deadsync_assets::load_initial_assets(
         assets,
         backend,

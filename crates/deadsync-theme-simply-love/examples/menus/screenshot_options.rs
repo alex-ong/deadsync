@@ -1,5 +1,5 @@
 use super::{Result, Size, export_support, screens, theme, views};
-use deadlib_assets::AssetManager;
+use crate::export_support::CaptureAssets;
 use deadlib_present::{actors::Actor, space::Metrics};
 use deadlib_render::Backend;
 use std::{path::Path, time::Instant};
@@ -61,7 +61,7 @@ pub(super) const PAGES: &[(&str, &str, Option<SubmenuKind>)] = &[
 
 pub(super) fn export_resolution(
     backend: &mut Backend,
-    assets: &mut AssetManager,
+    assets: &mut CaptureAssets,
     size: &Size,
     output: &Path,
     metrics: Metrics,
@@ -85,11 +85,14 @@ pub(super) fn export_resolution(
     Ok(())
 }
 
-fn page_actors(assets: &AssetManager, submenu: Option<SubmenuKind>) -> Vec<Actor> {
+fn page_actors(assets: &CaptureAssets, submenu: Option<SubmenuKind>) -> Vec<Actor> {
     let mut graphics = deadsync_theme::views::GraphicsOptionsView::default();
     graphics.aspect_ratio = 16.0 / 9.0;
     let init = views::OptionsInitView {
         config: deadsync_config::app_config::Config::default(),
+        split_graphics: false,
+        service_order: &[],
+        page_timing: None,
         judgment_palettes: deadsync_config::judgment_palettes::JudgmentPaletteCatalog::new(
             theme::color::JUDGMENT_PRESET,
         ),

@@ -1,4 +1,4 @@
-use deadlib_assets::AssetManager;
+use crate::export_support::CaptureAssets;
 use deadlib_present::actors::Actor;
 use deadsync_simfile::runtime_cache::CourseData;
 use deadsync_theme_simply_love::{screens, views};
@@ -250,7 +250,7 @@ impl MenuPreviewContent {
 
     pub fn song_select_actors(
         &self,
-        assets: &AssetManager,
+        assets: &CaptureAssets,
         selection_time: f32,
         player_variant: Option<[bool; 2]>,
         step_artist_expanded: bool,
@@ -259,7 +259,11 @@ impl MenuPreviewContent {
         init.song_packs.push(self.song_pack.clone());
         init.policy.wheel.show_grades = true;
         init.policy.wheel.show_lamps = true;
-        init.policy.presentation.step_artist_expanded = step_artist_expanded;
+        init.policy.presentation.step_artist_box_mode = if step_artist_expanded {
+            deadsync_config::theme::SelectMusicStepArtistBoxMode::Expanded
+        } else {
+            deadsync_config::theme::SelectMusicStepArtistBoxMode::Legacy
+        };
         if let Some(joined) = player_variant {
             init.session.joined = joined;
             if joined == [true, true] {
@@ -344,7 +348,7 @@ impl MenuPreviewContent {
 
     pub fn course_select_actors(
         &self,
-        assets: &AssetManager,
+        assets: &CaptureAssets,
         selection_time: f32,
         player_variant: Option<[bool; 2]>,
     ) -> Vec<Actor> {
@@ -498,19 +502,19 @@ fn write_banner(path: &Path, index: usize) -> crate::export_support::Result<()> 
         [148, 48, 51],
     ];
     let base = PALETTE[index % PALETTE.len()];
-    image::RgbaImage::from_fn(512, 160, |x, y| {
+    let image = deadlib_image::RgbaImage::from_fn(512, 160, |x, y| {
         let x_ratio = x as f32 / 511.0;
         let y_ratio = y as f32 / 159.0;
         let wave = ((x_ratio * 5.0 + y_ratio * 2.0 + index as f32 * 0.7).sin() + 1.0) * 0.5;
         let shade = 0.72 + x_ratio * 0.2 + wave * 0.18;
-        image::Rgba([
+        deadlib_image::Rgba([
             (f32::from(base[0]) * shade).min(255.0) as u8,
             (f32::from(base[1]) * shade + y_ratio * 24.0).min(255.0) as u8,
             (f32::from(base[2]) * shade + (1.0 - x_ratio) * 28.0).min(255.0) as u8,
             255,
         ])
-    })
-    .save(path)?;
+    });
+    deadlib_image_io::save_png(path, &image)?;
     Ok(())
 }
 

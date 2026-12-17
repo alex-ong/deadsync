@@ -137,7 +137,10 @@ fn overflowing_inline_submenu_choices_keep_a_scrollable_inline_layout() {
     let asset_manager = AssetManager::new();
     let mut found_overflowing_row = false;
 
-    for kind in SubmenuKind::ALL {
+    for kind in SubmenuKind::STORED
+        .into_iter()
+        .chain([SubmenuKind::GraphicsBasic])
+    {
         for (row_idx, row) in submenu_rows(kind).iter().enumerate() {
             if !row.inline {
                 continue;

@@ -215,7 +215,11 @@ fn arrow_bounce01(selection_beat: f32, global_offset_seconds: f32) -> f32 {
     (t * std::f32::consts::PI).sin().clamp(0.0, 1.0)
 }
 
-fn tracklist_scroll(entry_count: usize, visible_rows: usize, elapsed: f32) -> (usize, f32) {
+pub(crate) fn tracklist_scroll(
+    entry_count: usize,
+    visible_rows: usize,
+    elapsed: f32,
+) -> (usize, f32) {
     if entry_count == 0
         || visible_rows == 0
         || entry_count <= SCROLL_MIN_ENTRIES

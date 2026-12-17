@@ -136,6 +136,10 @@ pub(super) mod tests {
         };
 
         ensure_i18n();
+        let previous_metrics = deadlib_present::space::current_metrics();
+        deadlib_present::space::set_current_metrics(deadlib_present::space::Metrics::centered(
+            640.0, 480.0,
+        ));
         let mut song = test_song();
         let charts = &mut Arc::make_mut(&mut song).charts;
         charts[0].music_path = Some(PathBuf::from("main.ogg"));
@@ -191,6 +195,7 @@ pub(super) mod tests {
         assert_eq!(state.chart_steps_index, [4, 4]);
         assert_eq!(state.chart_difficulty_index, [4, 4]);
         assert_eq!(focused_inline_choice_index(&state, P2, row), Some(1));
+        deadlib_present::space::set_current_metrics(previous_metrics);
     }
 
     fn music_rate_lines(state: &super::State) -> (String, Option<String>) {

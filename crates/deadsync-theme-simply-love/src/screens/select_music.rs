@@ -153,14 +153,6 @@ const SYNC_BEAT_RATE_MIN_ELAPSED_SECS: f32 = 0.5;
 // Cycles through AuthorCredit, Description, ChartName every 2 seconds.
 const STEP_ARTIST_CYCLE_SECONDS: f32 = 2.0;
 
-// Simply Love BGAnimations/ScreenSelectMusic background.lua white flash overlay.
-const SL_BG_FLASH_SLEEP_SECONDS: f32 = 0.6;
-const SL_BG_FLASH_FADE_SECONDS: f32 = 0.5;
-const SL_BG_FLASH_TOTAL_SECONDS: f32 = SL_BG_FLASH_SLEEP_SECONDS + SL_BG_FLASH_FADE_SECONDS;
-
-// ITGmania metric: ScreenSelectMusic ShowOptionsMessageSeconds (fallback: 1.5).
-const SHOW_OPTIONS_MESSAGE_SECONDS: f32 = 1.5;
-
 // Simply Love BGAnimations/ScreenSelectMusic overlay/MusicWheelAnimation.lua
 const SL_WHEEL_CASCADE_NUM_VISIBLE_ITEMS: usize = 15;
 const SL_WHEEL_CASCADE_ITEM_COUNT: usize = SL_WHEEL_CASCADE_NUM_VISIBLE_ITEMS - 2;
@@ -8051,93 +8043,6 @@ const fn selected_steps_index_for_sync(state: &State) -> usize {
     }
 }
 
-#[inline(always)]
-const fn preferred_steps_index_for_sync(state: &State) -> usize {
-    match (state.session.play_style, state.session.player_side) {
-        (
-            profile_data::PlayStyle::Versus
-            | profile_data::PlayStyle::PumpVersus
-            | profile_data::PlayStyle::Couple
-            | profile_data::PlayStyle::PumpCouple
-            | profile_data::PlayStyle::Routine
-            | profile_data::PlayStyle::PumpRoutine,
-            profile_data::PlayerSide::P2,
-        ) => state.p2_preferred_difficulty_index,
-        _ => state.preferred_difficulty_index,
-    }
-}
-
-#[inline(always)]
-const fn set_selected_steps_index_for_sync(state: &mut State, steps_index: usize) {
-    match (state.session.play_style, state.session.player_side) {
-        (
-            profile_data::PlayStyle::Versus
-            | profile_data::PlayStyle::PumpVersus
-            | profile_data::PlayStyle::Couple
-            | profile_data::PlayStyle::PumpCouple
-            | profile_data::PlayStyle::Routine
-            | profile_data::PlayStyle::PumpRoutine,
-            profile_data::PlayerSide::P2,
-        ) => {
-            state.p2_selected_steps_index = steps_index;
-            if steps_index < STANDARD_DIFFICULTY_COUNT {
-                state.p2_preferred_difficulty_index = steps_index;
-            }
-        }
-        _ => {
-            state.selected_steps_index = steps_index;
-            if steps_index < STANDARD_DIFFICULTY_COUNT {
-                state.preferred_difficulty_index = steps_index;
-            }
-        }
-    }
-}
-
-fn pack_and_song_name_from_lobby_path(song_path: &str) -> Option<(String, String)> {
-    deadsync_simfile::playlist::pack_and_song_name_from_path(song_path)
-}
-
-fn find_song_by_lobby_path(state: &State, song_path: &str) -> Option<Arc<SongData>> {
-    let needle = normalize_lobby_song_path(song_path);
-    let needle_leaf = needle.rsplit('/').next().unwrap_or(needle.as_str());
-    let needle_pack_and_song = pack_and_song_name_from_lobby_path(song_path);
-    if let Some(song) = state.group_entries.iter().find_map(|entry| match entry {
-        MusicWheelEntry::Song(song) => lobby_song_path(song.as_ref(), &state.song_scan_roots)
-            .filter(|path| path.eq_ignore_ascii_case(needle.as_str()))
-            .map(|_| song.clone()),
-        _ => None,
-    }) {
-        return Some(song);
-    }
-
-    let mut leaf_match = None;
-    for pack in &state.song_packs {
-        for song in &pack.songs {
-            let Some(path) = lobby_song_path(song.as_ref(), &state.song_scan_roots) else {
-                continue;
-            };
-            if path.eq_ignore_ascii_case(needle.as_str()) {
-                return Some(song.clone());
-            }
-            if let Some((needle_pack, needle_song)) = needle_pack_and_song.as_ref()
-                && let Some((pack_dir, song_dir)) = song_pack_and_dir_name(song.as_ref())
-                && pack_dir.eq_ignore_ascii_case(needle_pack.as_str())
-                && song_dir.eq_ignore_ascii_case(needle_song.as_str())
-            {
-                return Some(song.clone());
-            }
-            if leaf_match.is_none()
-                && path
-                    .rsplit('/')
-                    .next()
-                    .is_some_and(|leaf| leaf.eq_ignore_ascii_case(needle_leaf))
-            {
-                leaf_match = Some(song.clone());
-            }
-        }
-    }
-    leaf_match
-}
 fn debug_screen_name(screen_name: &str) -> String {
     let screen_name = screen_name.trim();
     if screen_name.is_empty() || screen_name.eq_ignore_ascii_case("NoScreen") {
@@ -13578,10 +13483,6 @@ pub fn push_actors(
 
     let cycle_elapsed = state.session_elapsed - state.step_artist_cycle_base;
 
-    let step_artist_expanded = !is_versus && matches!(
-        presentation.step_artist_box_mode,
-        deadsync_config::theme::SelectMusicStepArtistBoxMode::Expanded
-    );
     let step_artist_layout_type = if step_artist_expanded {
         step_artist_bar::StepArtistBarLayoutType::Expanded
     } else {
@@ -15512,6 +15413,10 @@ mod tests {
 
     #[test]
     fn scorebox_presentation_hides_records_until_chart_snapshot_matches() {
+        let previous_metrics = deadlib_present::space::current_metrics();
+        deadlib_present::space::set_current_metrics(deadlib_present::space::Metrics::centered(
+            854.0, 480.0,
+        ));
         let mut state = init_placeholder();
         state.session.play_style = profile_data::PlayStyle::Single;
         state.session.player_side = profile_data::PlayerSide::P1;
@@ -15603,6 +15508,7 @@ mod tests {
         assert!(p1.local_records.machine.is_none());
         assert_eq!(p2.local_records.machine.unwrap().name, "LEAK");
         assert_eq!(p2.local_records.personal.unwrap().percent(), 98.76);
+        deadlib_present::space::set_current_metrics(previous_metrics);
     }
 
     fn versus_scorebox_state(
@@ -15921,7 +15827,8 @@ mod tests {
         let expected_layout =
             super::SongSelectLayout::new(853.0, 480.0, crate::ui_layout::UILayoutType::current());
         assert_eq!(density_bounds, expected_layout.density_panel.bounds);
-        state.policy.presentation.step_artist_expanded = true;
+        state.policy.presentation.step_artist_box_mode =
+            deadsync_config::theme::SelectMusicStepArtistBoxMode::Expanded;
         state.reset_layout();
         let expanded_layout = state.layout();
         assert!(expanded_layout.step_artist_expanded);
@@ -18830,6 +18737,10 @@ mod tests {
 
     #[test]
     fn stable_lobby_hud_reuses_select_music_presentation() {
+        let previous_metrics = deadlib_present::space::current_metrics();
+        deadlib_present::space::set_current_metrics(deadlib_present::space::Metrics::centered(
+            854.0, 480.0,
+        ));
         let mut state = init_placeholder();
         let joined = test_joined_lobby(
             vec![test_lobby_player("ScreenSelectMusic")],
@@ -18855,6 +18766,7 @@ mod tests {
             state.lobby_hud_cache.borrow().stats(),
             super::lobby_hud::LobbyHudCacheStats { hits: 1, misses: 1 }
         );
+        deadlib_present::space::set_current_metrics(previous_metrics);
     }
 
     #[test]

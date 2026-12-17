@@ -5,7 +5,6 @@ name = "deadsync-theme-simply-love"
 version.workspace = true
 edition = "2024"
 license = "GPL-3.0"
-autoexamples = false
 
 [features]
 test-support = ["deadsync-song-lua/test-support"]
@@ -13,12 +12,6 @@ test-support = ["deadsync-song-lua/test-support"]
 [[package.metadata.reference.example]]
 name = "export_gameplay"
 path = "examples/gameplay/export_gameplay.rs"
-harness = false
-test = false
-
-[[example]]
-name = "export_menus"
-path = "examples/menus/export_menus.rs"
 harness = false
 test = false
 
@@ -60,12 +53,14 @@ deadlib-random = { path = "../deadlib-random" }
 deadlib-collection = { path = "../deadlib-collection" }
 
 [dev-dependencies]
+askama = "0.16.1"
 deadlib-image-io = { path = "../deadlib-image-io" }
 deadlib-serialize = { path = "../deadlib-serialize" }
 deadlib-render-core = { path = "../deadlib-render-core", features = ["test-util"] }
 deadlib-render = { path = "../deadlib-render" }
 deadsync-notefield = { path = "../deadsync-notefield" }
 deadlib-window = { path = "../deadlib-window" }
+tempfile = "3.27.0"
 
 [lints.clippy]
 perf = { level = "warn", priority = -1 }

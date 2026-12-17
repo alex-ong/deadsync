@@ -23,8 +23,7 @@ use crate::views::SelectedCoursePlan;
 use crate::views::{
     MusicWheelRankSource, MusicWheelRuntimeRequest, MusicWheelRuntimeView, SelectCourseContextView,
     SelectCourseInitView, SelectCoursePresentationInitView, SelectCourseRuntimeView,
-    SelectCourseScoreRequest, SelectCourseScoreView,
-    SelectFlowPlayerView,
+    SelectCourseScoreRequest, SelectCourseScoreView, SelectFlowPlayerView,
 };
 #[cfg(test)]
 use deadlib_assets::AssetManager;
@@ -32,9 +31,7 @@ use deadlib_assets::AssetView;
 use deadlib_platform::input::PadDir;
 use deadlib_present::actors::Actor;
 use deadlib_present::cache::{TextCache, cached_text, text_cache_with_capacity};
-use deadlib_present::space::{
-    is_wide, screen_center_x, screen_center_y, screen_height, screen_width,
-};
+use deadlib_present::space::{screen_center_x, screen_center_y, screen_height, screen_width};
 use deadsync_chart::course::{CourseCyclePlan, CourseSessionPlan};
 use deadsync_chart::song::standard_difficulty_index;
 use deadsync_chart::{ChartData, SongData};
@@ -1831,7 +1828,7 @@ pub fn select_course_view<'a>(
     let item = selected_course_meta(state).map(|meta| {
         let rating = selected_course_rating(state, meta);
         let entries = rating.map_or(&[][..], |rating| rating.entries.as_slice());
-        let (start, _, _) = course_tracklist_scroll(
+        let (start, _) = rating_list::tracklist_scroll(
             entries.len(),
             SELECT_COURSE_TRACK_ROWS,
             state.session_elapsed,
@@ -1895,108 +1892,6 @@ pub fn select_course_view<'a>(
             StageLaunchPrompt::EnteringOptions => SelectMusicPrompt::EnteringOptions,
         },
     }
-}
-
-fn push_compact_course_stats(
-    actors: &mut Vec<Actor>,
-    pane: select_pane::PaneLayout,
-    scale: f32,
-    machine_font: deadsync_config::theme::MachineFont,
-    accent_color: [f32; 4],
-    values: select_pane::StatsValues,
-    meter: Arc<str>,
-    score_text: &CourseScoreText,
-) {
-    let zoom = 0.8 * scale;
-    actors.push(act!(quad:
-        align(0.5, 0.5):
-        xy(pane.center_x, pane.center_y):
-        setsize(pane.width, pane.height):
-        z(120):
-        diffuse(accent_color[0], accent_color[1], accent_color[2], 1.0)
-    ));
-
-    let stats = [
-        (tr("Gameplay", "StatsSteps"), values.steps),
-        (tr("Gameplay", "StatsMines"), values.mines),
-        (tr("Gameplay", "StatsJumps"), values.jumps),
-        (tr("Gameplay", "StatsHands"), values.hands),
-        (tr("Gameplay", "StatsHolds"), values.holds),
-        (tr("Gameplay", "StatsRolls"), values.rolls),
-    ];
-    let columns = [
-        pane.left() + 6.0 * scale,
-        pane.left() + pane.width / 3.0 + 2.0 * scale,
-        pane.left() + pane.width * (2.0 / 3.0) + 2.0 * scale,
-    ];
-    let rows = [13.0, 31.0, 49.0].map(|offset| pane.top() + offset * scale);
-    for (idx, (label, value)) in stats.into_iter().enumerate() {
-        let column = idx % 2;
-        let row = idx / 2;
-        let value_x = columns[column] + 25.0 * scale;
-        actors.push(act!(text:
-            font("miso"):
-            settext(value):
-            align(1.0, 0.5):
-            horizalign(right):
-            xy(value_x, rows[row]):
-            zoom(zoom):
-            maxwidth(30.0 * scale):
-            z(121):
-            diffuse(0.0, 0.0, 0.0, 1.0)
-        ));
-        actors.push(act!(text:
-            font("miso"):
-            settext(label):
-            align(0.0, 0.5):
-            xy(columns[column] + 28.0 * scale, rows[row]):
-            zoom(zoom):
-            maxwidth(44.0 * scale):
-            z(121):
-            diffuse(0.0, 0.0, 0.0, 1.0)
-        ));
-    }
-
-    for (row, (name, score)) in [
-        (&score_text.machine_name, &score_text.machine_score),
-        (&score_text.player_name, &score_text.player_score),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        actors.push(act!(text:
-            font("miso"):
-            settext(Arc::clone(name)):
-            align(0.0, 0.5):
-            xy(columns[2], rows[row]):
-            zoom(zoom):
-            maxwidth(24.0 * scale):
-            z(121):
-            diffuse(0.0, 0.0, 0.0, 1.0)
-        ));
-        actors.push(act!(text:
-            font("miso"):
-            settext(Arc::clone(score)):
-            align(0.0, 0.5):
-            xy(columns[2] + 26.0 * scale, rows[row]):
-            zoom(zoom):
-            maxwidth(58.0 * scale):
-            z(121):
-            diffuse(0.0, 0.0, 0.0, 1.0)
-        ));
-    }
-
-    actors.push(act!(text:
-        font(machine_font_key(machine_font, FontRole::Header)):
-        settext(meter):
-        align(1.0, 0.5):
-        horizalign(right):
-        xy(pane.right() - 6.0 * scale, rows[2]):
-        zoom(0.48 * scale):
-        maxwidth(66.0 * scale):
-        z(121):
-        diffuse(0.0, 0.0, 0.0, 1.0)
-    ));
 }
 
 pub fn push_actors(
